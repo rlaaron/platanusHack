@@ -5,7 +5,7 @@ enum AppConfig {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "PuenteWorkerBaseURL") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let raw, !raw.isEmpty, !raw.contains("$(") { return raw }
-        return "http://172.20.10.8:8000"
+        return "http://172.20.10.7:8000"
     }
 
     static var workerAPIKey: String {
@@ -17,7 +17,7 @@ enum AppConfig {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "PuenteCommandBaseURL") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let raw, !raw.isEmpty, !raw.contains("$(") { return raw }
-        return "http://172.20.10.8:8000"
+        return "http://172.20.10.7:8000"
     }
 
     static var commandToken: String {
@@ -29,7 +29,7 @@ enum AppConfig {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "PuenteCrossingWSURL") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let raw, !raw.isEmpty, !raw.contains("$(") { return raw }
-        return "ws://172.20.10.8:8000"
+        return "ws://172.20.10.7:8000"
     }
 
     static let userMd =
