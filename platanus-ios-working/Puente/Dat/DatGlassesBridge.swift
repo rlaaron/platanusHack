@@ -460,8 +460,14 @@ final class DatGlassesBridge: GlassesBridge {
         }
 
         AudioRouter.shared.stopCapture()
+        let wasFailed = stt.failed
         let text = stt.terminate().trimmingCharacters(in: .whitespacesAndNewlines)
         onLog("[stt] fin chunks=\(chunks) \"\(text.isEmpty ? "(vacío)" : text)\"")
+        if wasFailed {
+            throw NSError(domain: "Puente", code: 40, userInfo: [
+                NSLocalizedDescriptionKey: "Error de conexión con AssemblyAI. Verifica que el iPhone tenga acceso a internet."
+            ])
+        }
         if text.isEmpty {
             AudioRouter.shared.logRoute(prefix: "[stt:vacío]")
             if chunks == 0 {

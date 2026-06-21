@@ -81,9 +81,11 @@ final class PlatformFlow {
 
         // Saludo local sin Claude (GPS cache si ya está listo).
         bootGreetingTask?.cancel()
-        bootGreetingTask = Task { [weak self] in
+        let greetingTask = Task { [weak self] in
             await self?.playBootGreetingIfNeeded()
         }
+        bootGreetingTask = greetingTask
+        _ = await greetingTask.result
 
         while liveMicActive {
             if speaking {
@@ -218,11 +220,12 @@ final class PlatformFlow {
             guard liveMicActive && !Task.isCancelled else { return }
             
             let locationText = cachedLoc ?? "una ubicación no identificada"
-            var greeting = "Buenos días, soy tu asistente virtual. El día de hoy nos encontramos en \(locationText)."
+            let greeting: String
             if !speech.isEmpty {
-                greeting += " \(speech)"
+                greeting = speech
+            } else {
+                greeting = "Buenos días, soy tu asistente virtual. El día de hoy nos encontramos en \(locationText). ¿Qué puedo hacer por ti el día de hoy?"
             }
-            greeting += " ¿Qué puedo hacer por ti el día de hoy?"
             
             await speak(greeting)
         } catch {
