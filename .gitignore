@@ -36,3 +36,8 @@ xcuserdata/
 # System files
 .apdisk
 Thumbs.db
+
+# Environment files
+.env
+*.env
+.env.*
