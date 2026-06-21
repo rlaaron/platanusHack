@@ -49,6 +49,7 @@ final class ModuleRouter: ObservableObject {
 
     func startActiveModule() async {
         moduleTask?.cancel()
+        stopCurrentModule()
         moduleTask = Task { await runActiveModule() }
     }
 

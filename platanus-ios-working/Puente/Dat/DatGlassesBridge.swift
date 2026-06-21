@@ -33,6 +33,7 @@ final class DatGlassesBridge: GlassesBridge {
     private var cameraPermissionLabel: String?
 
     private var locationManager: CLLocationManager?
+    private var locationDelegate: LocationDelegateHelper?
     private var lastGps: Gps?
     private var useMock = false
     private let speechSynthesizer = AVSpeechSynthesizer()
@@ -785,12 +786,30 @@ final class DatGlassesBridge: GlassesBridge {
 
     private func startLocation() {
         let mgr = CLLocationManager()
+        let delegate = LocationDelegateHelper { [weak self] loc in
+            self?.lastGps = Gps(lat: loc.coordinate.latitude, lng: loc.coordinate.longitude, accuracyM: loc.horizontalAccuracy)
+        }
+        mgr.delegate = delegate
         mgr.requestWhenInUseAuthorization()
         mgr.startUpdatingLocation()
         locationManager = mgr
+        locationDelegate = delegate
         if let loc = mgr.location {
             lastGps = Gps(lat: loc.coordinate.latitude, lng: loc.coordinate.longitude, accuracyM: loc.horizontalAccuracy)
         }
+    }
+}
+
+private final class LocationDelegateHelper: NSObject, CLLocationManagerDelegate {
+    var onUpdate: (CLLocation) -> Void
+    
+    init(onUpdate: @escaping (CLLocation) -> Void) {
+        self.onUpdate = onUpdate
+    }
+    
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last else { return }
+        onUpdate(loc)
     }
 }
 

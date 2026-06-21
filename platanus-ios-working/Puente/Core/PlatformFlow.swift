@@ -20,12 +20,14 @@ final class PlatformFlow {
 
     deinit {
         ambientTask?.cancel()
+        bootGreetingTask?.cancel()
     }
 
     private var liveMicActive = false
     private var speaking = false
     private var lastVisionStructured: [String: Any] = [:]
     private var ambientTask: Task<Void, Never>?
+    private var bootGreetingTask: Task<Void, Never>?
     private var bootGreetingDone = false
 
     private static let ambientIntervalNs: UInt64 = 30_000_000_000
@@ -51,6 +53,8 @@ final class PlatformFlow {
         liveMicActive = false
         ambientTask?.cancel()
         ambientTask = nil
+        bootGreetingTask?.cancel()
+        bootGreetingTask = nil
     }
 
     func updateVision(_ structured: [String: Any]) {
@@ -69,12 +73,17 @@ final class PlatformFlow {
     func start() async {
         guard !liveMicActive else { return }
         liveMicActive = true
+        defer { liveMicActive = false }
+        
         warmUp()
         startAmbientContext()
         onSpeech?("[platform] mic activo — habla cuando quieras")
 
         // Saludo local sin Claude (GPS cache si ya está listo).
-        Task { await playBootGreetingIfNeeded() }
+        bootGreetingTask?.cancel()
+        bootGreetingTask = Task { [weak self] in
+            await self?.playBootGreetingIfNeeded()
+        }
 
         while liveMicActive {
             if speaking {
@@ -95,6 +104,7 @@ final class PlatformFlow {
                     }
                 ).trimmingCharacters(in: .whitespacesAndNewlines)
             } catch {
+                if error is CancellationError { break }
                 onSpeech?("[platform:mic] \(error.localizedDescription)")
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 continue
@@ -116,6 +126,7 @@ final class PlatformFlow {
                 if try await handleFastPath(command) { continue }
                 try await processTurn(command)
             } catch {
+                if error is CancellationError { break }
                 onSpeech?("[platform:error] \(error.localizedDescription)")
             }
             setState(.connectedIdle)
@@ -188,6 +199,7 @@ final class PlatformFlow {
             
             let frame = try await frameTask
             let cachedLoc = await locationTask
+            guard !Task.isCancelled else { return }
             
             onSpeech?("[asistente] Analizando entorno para saludo inicial...")
             
@@ -203,7 +215,7 @@ final class PlatformFlow {
             ))
             
             let speech = fusion.speech.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard liveMicActive else { return }
+            guard liveMicActive && !Task.isCancelled else { return }
             
             let locationText = cachedLoc ?? "una ubicación no identificada"
             var greeting = "Buenos días, soy tu asistente virtual. El día de hoy nos encontramos en \(locationText)."
@@ -215,7 +227,7 @@ final class PlatformFlow {
             await speak(greeting)
         } catch {
             onSpeech?("[asistente:error] Bienvenida falló: \(error.localizedDescription)")
-            guard liveMicActive else { return }
+            guard liveMicActive && !Task.isCancelled else { return }
             let locationText = LocationCache.cached() ?? "una ubicación no identificada"
             let greeting = "Buenos días, soy tu asistente virtual. El día de hoy nos encontramos en \(locationText). ¿Qué puedo hacer por ti el día de hoy?"
             await speak(greeting)
