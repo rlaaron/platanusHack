@@ -455,10 +455,7 @@ final class SuperFlow {
         speaking = true
         defer { speaking = false }
         do {
-            let audio = try await worker.tts(text: trimmed)
-            onSpeech?("[tts] worker OK (\(audio.count) bytes) → gafas…")
-            try await glasses.playTts(audio)
-            onSpeech?("[tts] reproducción OK")
+            try await glasses.speak(trimmed)
             worker.prefetchTranscribeToken()
         } catch {
             onSpeech?("No pude hablar: \(error.localizedDescription)")

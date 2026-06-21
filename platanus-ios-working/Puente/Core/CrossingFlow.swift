@@ -184,9 +184,7 @@ final class CrossingFlow {
             setState(.connectedIdle)
         }
         do {
-            let audio = try await worker.tts(text: trimmed)
-            onSpeech?("[cruce:tts] \(audio.count) bytes")
-            try await glasses.playTts(audio)
+            try await glasses.speak(trimmed)
             worker.prefetchTranscribeToken()
         } catch {
             onSpeech?("[cruce:tts] \(error.localizedDescription)")

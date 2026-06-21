@@ -18,6 +18,7 @@ protocol GlassesBridge: AnyObject {
     func captureFrameJpegBase64(maxHeight: CGFloat) async throws -> String
     func gps() -> Gps?
     func playTts(_ audioMp3: Data) async throws
+    func speak(_ text: String) async throws
     func vibrate(ms: Int)
     func listenOnce(isActive: @escaping () -> Bool, onPartial: ((String) -> Void)?) async throws -> String
     func isConnected() -> Bool

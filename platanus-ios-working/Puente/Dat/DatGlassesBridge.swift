@@ -35,6 +35,7 @@ final class DatGlassesBridge: GlassesBridge {
     private var locationManager: CLLocationManager?
     private var lastGps: Gps?
     private var useMock = false
+    private let speechSynthesizer = AVSpeechSynthesizer()
 
     init(
         worker: WorkerClient,
@@ -376,6 +377,31 @@ final class DatGlassesBridge: GlassesBridge {
         try? await AudioRouter.shared.ensureHFP()
         AudioRouter.shared.logRoute(prefix: "[tts:post-hfp]")
     }
+
+    func speak(_ text: String) async throws {
+        try await AudioRouter.shared.configurePlaybackRoute()
+        
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "es-MX")
+        utterance.rate = 0.55
+        
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
+        
+        speechSynthesizer.speak(utterance)
+        onLog("[tts:local] hablando: \"\(text)\"")
+        
+        let started = Date()
+        while speechSynthesizer.isSpeaking, Date().timeIntervalSince(started) < 90 {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        try? await AudioRouter.shared.ensureHFP()
+        AudioRouter.shared.logRoute(prefix: "[tts:local:post-hfp]")
+    }
+
 
     func vibrate(ms: Int) {
         let generator = UIImpactFeedbackGenerator(style: .heavy)

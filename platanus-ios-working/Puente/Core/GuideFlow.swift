@@ -109,8 +109,7 @@ final class GuideFlow {
         speaking = true
         defer { speaking = false }
         do {
-            let audio = try await worker.tts(text: trimmed)
-            try await glasses.playTts(audio)
+            try await glasses.speak(trimmed)
         } catch {
             onSpeech?("[guia:tts] \(error.localizedDescription)")
         }

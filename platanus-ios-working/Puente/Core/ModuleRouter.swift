@@ -124,8 +124,7 @@ final class ModuleRouter: ObservableObject {
                 guard let cmd else { continue }
                 let speech = try await command.runCommand(text: cmd)
                 if !speech.isEmpty {
-                    let audio = try await worker.tts(text: speech)
-                    try await glasses.playTts(audio)
+                    try await glasses.speak(speech)
                 }
             } catch {
                 try? await Task.sleep(nanoseconds: 800_000_000)
