@@ -435,6 +435,11 @@ final class DatGlassesBridge: GlassesBridge {
             }
             throw error
         }
+        if token == "dummy_token" {
+            throw NSError(domain: "Puente", code: 41, userInfo: [
+                NSLocalizedDescriptionKey: "ASSEMBLYAI_API_KEY no configurado en el archivo .env del backend."
+            ])
+        }
         let stt = AssemblyAiStt()
         stt.onPartial = onPartial
         try await stt.connect(token: token)

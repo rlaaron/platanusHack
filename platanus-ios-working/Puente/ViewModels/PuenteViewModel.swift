@@ -366,6 +366,13 @@ final class PuenteViewModel: ObservableObject {
                 return
             }
 
+            if glassesReady || flowsStarted {
+                glassesReady = false
+                flowsStarted = false
+                streamStarted = false
+                moduleRouter?.stopAll()
+            }
+
             connectionPhase = .starting
             status = connectionPhase.bannerText
             said = [connectionPhase.hint]
