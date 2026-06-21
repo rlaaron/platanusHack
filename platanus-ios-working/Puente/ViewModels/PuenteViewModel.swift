@@ -136,28 +136,30 @@ final class PuenteViewModel: ObservableObject {
     private func wireSpeechHandler() -> (String) -> Void {
         { [weak self] t in
             guard let self else { return }
-            if t == "[listening]1" {
-                self.listening = true
-                self.partialTranscript = ""
-                return
-            }
-            if t == "[listening]0" {
-                self.listening = false
-                return
-            }
-            if t.hasPrefix("[partial]") {
-                self.partialTranscript = String(t.dropFirst(9))
-                return
-            }
-            if t.hasPrefix("[") {
-                self.log(t)
-                if t.contains(":error]") {
-                    self.said = Array((self.said + [t.replacingOccurrences(of: "]", with: "").components(separatedBy: "] ").last ?? t]).suffix(12))
+            Task { @MainActor in
+                if t == "[listening]1" {
+                    self.listening = true
+                    self.partialTranscript = ""
+                    return
                 }
-                return
+                if t == "[listening]0" {
+                    self.listening = false
+                    return
+                }
+                if t.hasPrefix("[partial]") {
+                    self.partialTranscript = String(t.dropFirst(9))
+                    return
+                }
+                if t.hasPrefix("[") {
+                    self.log(t)
+                    if t.contains(":error]") {
+                        self.said = Array((self.said + [t.replacingOccurrences(of: "]", with: "").components(separatedBy: "] ").last ?? t]).suffix(12))
+                    }
+                    return
+                }
+                self.partialTranscript = ""
+                self.said = Array((self.said + [t]).suffix(12))
             }
-            self.partialTranscript = ""
-            self.said = Array((self.said + [t]).suffix(12))
         }
     }
 

@@ -99,6 +99,13 @@ def parse_orchestrator_response(output: str) -> tuple[str, str]:
         
     return next_agent, payload
 
+def extract_payload(output: str) -> str:
+    """Extrae el bloque de Payload de la salida estructurada de los agentes."""
+    payload_match = re.search(r"Payload:\s*(?P<val>.*)", output, re.DOTALL | re.IGNORECASE)
+    if payload_match:
+        return payload_match.group("val").strip().strip('"').strip("'")
+    return output.strip()
+
 THERAPEUTIC_WELCOME_PROMPT = """
 Eres un asistente terapéutico de orientación y movilidad para personas ciegas o con discapacidad visual.
 Tu tono es calmado, empático, seguro y estructurado. Tu objetivo es brindar una bienvenida cálida que reduzca la ansiedad espacial y proporcione orientación inmediata del entorno físico actual.
@@ -149,7 +156,7 @@ async def emergency_node(state: AgentState) -> AgentState:
     user_input = f"Reporte de entorno crítico: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["vibrate_ms"] = 500
     state["next_agent"] = "speak"
     return state
@@ -170,7 +177,7 @@ async def mobility_node(state: AgentState) -> AgentState:
     user_input += f" Entorno visual: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
 
@@ -184,7 +191,7 @@ async def shopper_node(state: AgentState) -> AgentState:
     user_input = f"Lista de compra: [{items_desc}]. Percepción actual: {state['markdown_percept']}"
     output = call_llm(combined, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
     
@@ -194,7 +201,7 @@ async def clinical_node(state: AgentState) -> AgentState:
     user_input = f"Reporte de entorno y estrés: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
 
@@ -204,7 +211,7 @@ async def memory_rag_node(state: AgentState) -> AgentState:
     user_input = f"Consulta de memoria: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
 
@@ -214,7 +221,7 @@ async def digital_bridge_node(state: AgentState) -> AgentState:
     user_input = f"Estado de escritorio: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
 
@@ -224,7 +231,7 @@ async def aisle_navigator_node(state: AgentState) -> AgentState:
     user_input = f"Escaneo de pasillos y letreros: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
 
@@ -234,7 +241,7 @@ async def product_inspector_node(state: AgentState) -> AgentState:
     user_input = f"Inspección macro de etiqueta del producto: {state['markdown_percept']}"
     output = call_llm(prompt, user_input)
     
-    state["response_text"] = output
+    state["response_text"] = extract_payload(output)
     state["next_agent"] = "speak"
     return state
 
