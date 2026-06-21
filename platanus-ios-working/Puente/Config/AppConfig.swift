@@ -2,7 +2,10 @@ import Foundation
 
 enum AppConfig {
     static var workerBaseURL: String {
-        return "http://172.20.10.7:8787"
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "PuenteWorkerBaseURL") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let raw, !raw.isEmpty, !raw.contains("$(") { return raw }
+        return "http://172.20.10.8:8000"
     }
 
     static var workerAPIKey: String {
@@ -11,7 +14,10 @@ enum AppConfig {
 
     /// myeyescantalk en el Mac (POST /command). Mismo host que el worker, puerto 8788.
     static var commandBaseURL: String {
-        return "http://172.20.10.7:8788"
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "PuenteCommandBaseURL") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let raw, !raw.isEmpty, !raw.contains("$(") { return raw }
+        return "http://172.20.10.8:8000"
     }
 
     static var commandToken: String {
@@ -20,7 +26,10 @@ enum AppConfig {
 
     /// eyesstreelighttalk ws_bridge (YOLO cruce peatonal en LAN).
     static var crossingWSURL: String {
-        return "ws://172.20.10.7:8765"
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "PuenteCrossingWSURL") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let raw, !raw.isEmpty, !raw.contains("$(") { return raw }
+        return "ws://172.20.10.8:8000"
     }
 
     static let userMd =
