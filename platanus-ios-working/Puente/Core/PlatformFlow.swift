@@ -29,6 +29,7 @@ final class PlatformFlow {
     private var ambientTask: Task<Void, Never>?
     private var bootGreetingTask: Task<Void, Never>?
     private var bootGreetingDone = false
+    private var lastNetworkErrorSpoken: Date?
 
     private static let ambientIntervalNs: UInt64 = 30_000_000_000
     private static let speechMaxChars = 200
@@ -55,6 +56,8 @@ final class PlatformFlow {
         ambientTask = nil
         bootGreetingTask?.cancel()
         bootGreetingTask = nil
+        bootGreetingDone = false
+        lastNetworkErrorSpoken = nil
     }
 
     func updateVision(_ structured: [String: Any]) {
@@ -108,8 +111,16 @@ final class PlatformFlow {
                 ).trimmingCharacters(in: .whitespacesAndNewlines)
             } catch {
                 if error is CancellationError { break }
-                onSpeech?("[platform:mic] \(error.localizedDescription)")
-                try? await Task.sleep(nanoseconds: 800_000_000)
+                let errorMsg = error.localizedDescription
+                onSpeech?("[platform:mic] \(errorMsg)")
+                if errorMsg.contains("internet") || errorMsg.contains("conexión") || errorMsg.contains("AssemblyAI") {
+                    let now = Date()
+                    if lastNetworkErrorSpoken == nil || now.timeIntervalSince(lastNetworkErrorSpoken!) > 15 {
+                        lastNetworkErrorSpoken = now
+                        await speak("Lo siento, no tengo conexión a internet. Revisa la red del teléfono.")
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 continue
             }
             onSpeech?("[listening]0")
