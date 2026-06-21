@@ -2,9 +2,13 @@ import asyncio
 import json
 import logging
 import re
+import base64
+import httpx
 from pathlib import Path
 from typing import Dict, List, Any, Optional, TypedDict
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request, Response, HTTPException
+from fastapi.responses import StreamingResponse, JSONResponse
+from pydantic import BaseModel
 from google.genai import types
 
 import config
@@ -590,3 +594,828 @@ async def trigger_cancel_navigation(session: SessionState):
     msg = "Navegación cancelada y objetivos borrados."
     logger.info(f"[{session.session_id}] Navegación cancelada.")
     await send_tts_announcement(session, msg)
+
+# ==========================================
+# ADAPTADOR COMPATIBILIDAD REST (CLIENTE SWIFT)
+# ==========================================
+
+# Pizarra de sesión (Blackboard) en RAM para sincronizar la percepción visual y eventos
+BLACKBOARD: Dict[str, Dict[str, Any]] = {}
+
+def get_session_board(session_id: str) -> Dict[str, Any]:
+    if session_id not in BLACKBOARD:
+        BLACKBOARD[session_id] = {
+            "session_id": session_id,
+            "updated": asyncio.get_event_loop().time(),
+            "intro": None,
+            "events": []
+        }
+    return BLACKBOARD[session_id]
+
+@app.post("/session/observe")
+async def session_observe(req: Dict[str, Any]):
+    session_id = req.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Falta session_id")
+        
+    bb = get_session_board(session_id)
+    bb["updated"] = asyncio.get_event_loop().time()
+    
+    if "intro" in req:
+        bb["intro"] = req["intro"]
+        logger.info(f"[{session_id}] Intro del entorno registrada en la pizarra.")
+    else:
+        ev = {
+            "ts": asyncio.get_event_loop().time(),
+            "type": req.get("type", "event")
+        }
+        for k, v in req.items():
+            if k not in ["session_id", "type"]:
+                ev[k] = v
+        bb["events"].append(ev)
+        if len(bb["events"]) > 100:
+            bb["events"] = bb["events"][-100:]
+        logger.info(f"[{session_id}] Evento '{req.get('type')}' observado en la pizarra.")
+            
+    return {"ok": True, "events": len(bb["events"])}
+
+@app.api_route("/session/context", methods=["GET", "POST"])
+async def session_context(request: Request):
+    session_id = request.query_params.get("session_id", "")
+    limit = int(request.query_params.get("limit", 0))
+    
+    if request.method == "POST":
+        try:
+            body = await request.json()
+            session_id = body.get("session_id", session_id)
+            limit = body.get("limit", limit)
+        except Exception:
+            pass
+            
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Falta session_id")
+        
+    if session_id not in BLACKBOARD:
+        return {"session_id": session_id, "intro": None, "events": []}
+        
+    bb = BLACKBOARD[session_id]
+    events = bb["events"]
+    if limit > 0:
+        events = events[-limit:]
+        
+    return {
+        "session_id": session_id,
+        "updated": bb["updated"],
+        "intro": bb["intro"],
+        "events": events
+    }
+
+@app.post("/transcribe-token")
+async def get_transcribe_token():
+    key = getattr(config, "ASSEMBLYAI_API_KEY", "")
+    if not key:
+        logger.warning("ASSEMBLYAI_API_KEY no configurado en el backend. Retornando token mock.")
+        return {"token": "dummy_token"}
+        
+    try:
+        async with httpx.AsyncClient() as client:
+            headers = {"authorization": key}
+            response = await client.get(
+                "https://streaming.assemblyai.com/v3/token?expires_in_seconds=480",
+                headers=headers
+            )
+            if response.status_code != 200:
+                logger.error(f"Error de AssemblyAI: {response.text}")
+                return {"token": "dummy_token"}
+            return response.json()
+    except Exception as e:
+        logger.error(f"Error llamando a AssemblyAI: {e}")
+        return {"token": "dummy_token"}
+
+class TTSRequest(BaseModel):
+    text: str
+    model_id: Optional[str] = "eleven_multilingual_v2"
+
+async def google_translate_tts_stream(text: str):
+    import urllib.parse
+    encoded_text = urllib.parse.quote(text)
+    url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=es-MX&client=tw-ob&q={encoded_text}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+    }
+    async with httpx.AsyncClient() as client:
+        async with client.stream("GET", url, headers=headers, timeout=15.0) as r:
+            if r.status_code != 200:
+                logger.error(f"Google Translate TTS falló: {r.status_code}")
+                yield b""
+                return
+            async for chunk in r.iter_bytes():
+                yield chunk
+
+@app.post("/tts")
+async def text_to_speech(req: TTSRequest):
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Falta text")
+        
+    elevenlabs_key = getattr(config, "ELEVENLABS_API_KEY", "")
+    elevenlabs_voice = getattr(config, "ELEVENLABS_VOICE_ID", "")
+    
+    if elevenlabs_key and elevenlabs_voice:
+        try:
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{elevenlabs_voice}/stream?optimize_streaming_latency=4"
+            headers = {
+                "xi-api-key": elevenlabs_key,
+                "content-type": "application/json",
+                "accept": "audio/mpeg"
+            }
+            data = {
+                "text": text,
+                "model_id": req.model_id
+            }
+            
+            async def elevenlabs_stream():
+                async with httpx.AsyncClient() as client:
+                    async with client.stream("POST", url, headers=headers, json=data, timeout=30.0) as r:
+                        if r.status_code != 200:
+                            error_text = await r.aread()
+                            logger.error(f"Error de ElevenLabs: {error_text.decode('utf-8')}")
+                            async for chunk in google_translate_tts_stream(text):
+                                yield chunk
+                            return
+                        async for chunk in r.iter_bytes():
+                            yield chunk
+                            
+            return StreamingResponse(elevenlabs_stream(), media_type="audio/mpeg")
+        except Exception as e:
+            logger.warning(f"Excepción en ElevenLabs TTS: {e}. Usando Google Translate.")
+            return StreamingResponse(google_translate_tts_stream(text), media_type="audio/mpeg")
+    else:
+        logger.info("Usando Google Translate TTS gratis (es-MX) como fallback...")
+        return StreamingResponse(google_translate_tts_stream(text), media_type="audio/mpeg")
+
+# Modelos y Prompts para VLM
+@app.post("/fusion/describe")
+async def fusion_describe(req: Dict[str, Any]):
+    image_base64 = req.get("image_base64", "")
+    if not image_base64:
+        raise HTTPException(status_code=400, detail="Falta image_base64")
+        
+    module = req.get("module", "sentido")
+    transcript = req.get("transcript", "")
+    continuous = req.get("continuous", False)
+    rag_context = req.get("rag_context", "")
+    item_buscado = req.get("item_buscado", "")
+    marca_preferida = req.get("marca_preferida", "")
+    
+    # Decodificar imagen
+    comma_idx = image_base64.find(",")
+    img_data = image_base64[comma_idx+1:] if comma_idx != -1 else image_base64
+    img_bytes = base64.b64decode(img_data)
+    
+    # Prompt sentido
+    if module == "producto":
+        system_prompt = f"""Eres Puente Producto, asistente para identificar productos en supermercado para persona ciega en México.
+HARDWARE: Gen 2 — respuesta solo por audio.
+
+CONTEXTO:
+- Item buscado en lista: {item_buscado or "(sin dato)"}
+- Preferencia marca: {marca_preferida or "(sin dato)"}
+- RAG estante: {rag_context or "(sin dato)"}
+- Transcript usuario: {transcript or "(sin dato)"}
+
+REGLAS:
+- Lee etiqueta visible: nombre, marca, presentación, precio si visible.
+- Compara con item buscado. Score match 0–1.
+- Si precio visible en MXN, inclúyelo.
+- speech: 1–2 oraciones, confirma producto y pregunta "¿Lo tomas?" si match alto.
+- Si no match: describe qué ves y alternativas en estante.
+- Si no legible: pide que acerque el producto.
+- Español MX, para oído, sin markdown.
+
+RESPONDE SOLO CON JSON (sin texto adicional ni ```):
+{{
+  "speech": "...",
+  "producto": {{
+    "nombre": "...",
+    "marca": "...",
+    "presentacion": "...",
+    "categoria": "lacteos|panaderia|...",
+    "precio_visible": null,
+    "moneda": "MXN"
+  }},
+  "match_lista": {{
+    "item_buscado": "...",
+    "match": true,
+    "score": 0.91
+  }},
+  "alternativas_visibles": [
+    {{ "marca": "...", "match_parcial": true }}
+  ],
+  "confianza": 0.88
+}}"""
+    else:
+        system_prompt = f"""Eres Puente Sentido, compañero de orientación espacial para personas con baja visión en México.
+HARDWARE: Ray-Ban Meta Gen 2. El usuario SOLO escucha por altavoces. No hay pantalla.
+IMAGEN: POV vertical 9:16 desde la frente, caminando en espacio interior o urbano.
+CONTEXTO RAG (si viene): {rag_context or "(sin dato)"}
+TRANSCRIPT USUARIO (si viene): {transcript or "(sin dato)"}
+
+REGLAS:
+- Español mexicano claro. Frases cortas (1–2 salvo que pidan más).
+- Escrito para OÍDO: sin listas, markdown, emojis, símbolos raros.
+- Referencias egocéntricas: "a tu derecha", "a tu izquierda", "adelante", "detrás".
+- Prioriza SEGURIDAD: vehículos, escalones, postes, personas → tono alerta.
+- No digas "haz clic" ni referencias de UI digital.
+- No inventes objetos que no veas con confianza razonable.
+
+AL FINAL de tu respuesta (no leer en voz), append tags:
+[SPATIAL:direccion:objeto:distancia?]
+Direcciones: derecha, izquierda, adelante, atras, alerta
+Distancia opcional: cerca, media, lejos
+Si nada relevante: [SPATIAL:none]
+
+RESPONDE SOLO CON JSON (sin texto adicional ni ```):
+{{
+  "speech": "texto limpio para TTS sin tags",
+  "scene_type": "entrada|pasillo|caja|exterior|otro",
+  "spatial": {{
+    "adelante": {{ "label": "...", "distancia": "...", "transitable": true }},
+    "izquierda": {{ "label": "...", "distancia": "..." }},
+    "derecha": {{ "label": "...", "distancia": "..." }},
+    "alerta": null
+  }},
+  "personas": 0,
+  "confianza": 0.0,
+  "spatial_tags": ["[SPATIAL:none]"]
+}}"""
+
+    user_text = "Describe la escena según las reglas."
+    if module == "sentido" and continuous:
+        user_text = "Modo continuo. Solo habla si hay cambio relevante o alerta. Si no hay cambio, speech vacío."
+    elif transcript:
+        user_text = f"El usuario preguntó: '{transcript}'. Responde usando la imagen POV."
+        
+    try:
+        from google import genai
+        client = genai.Client(api_key=config.GEMINI_API_KEY)
+        image_part = types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")
+        
+        response = client.models.generate_content(
+            model=config.VLM_MODEL,
+            contents=[image_part, user_text],
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.2,
+                response_mime_type="application/json"
+            )
+        )
+        
+        raw_text = response.text.strip()
+        structured = json.loads(raw_text)
+        
+        # Sincronizar metadata requerida
+        structured["schema_version"] = "1.0"
+        structured["timestamp"] = req.get("timestamp", "") or asyncio.get_event_loop().time()
+        
+        speech = structured.get("speech", "").strip()
+        # Limpieza defensiva de tags espaciales en speech
+        speech_clean = re.sub(r"\[SPATIAL:[^\]]*\]", "", speech).replace("  ", " ").strip()
+        
+        spatial_tags = structured.get("spatial_tags", [])
+        if not spatial_tags and "[SPATIAL:" in raw_text:
+            spatial_tags = re.findall(r"\[SPATIAL:[^\]]*\]", raw_text)
+            
+        alert = False
+        if module == "sentido":
+            if structured.get("spatial", {}).get("alerta"):
+                alert = True
+            elif any("alerta" in tag.lower() for tag in spatial_tags):
+                alert = True
+                
+        return {
+            "speech": speech_clean,
+            "structured": structured,
+            "spatial_tags": spatial_tags,
+            "alert": alert,
+            "module": module
+        }
+    except Exception as e:
+        logger.error(f"Error en describe_scene con Gemini VLM: {e}")
+        return {
+            "speech": "No se pudo describir la escena.",
+            "structured": {},
+            "spatial_tags": ["[SPATIAL:none]"],
+            "alert": False,
+            "module": module
+        }
+
+@app.post("/fusion/recognize")
+async def fusion_recognize(req: Dict[str, Any]):
+    image_base64 = req.get("image_base64", "")
+    if not image_base64:
+        raise HTTPException(status_code=400, detail="Falta image_base64")
+        
+    contacts = req.get("contacts", [])
+    transcript = req.get("transcript", "")
+    
+    comma_idx = image_base64.find(",")
+    img_data = image_base64[comma_idx+1:] if comma_idx != -1 else image_base64
+    pov_bytes = base64.b64decode(img_data)
+    
+    contents = []
+    for c in contacts:
+        name = c.get("name", "Desconocido")
+        relation = c.get("relation", "")
+        c_b64 = c.get("image_base64", "")
+        if not c_b64:
+            continue
+        c_comma = c_b64.find(",")
+        c_data = c_b64[c_comma+1:] if c_comma != -1 else c_b64
+        c_bytes = base64.b64decode(c_data)
+        
+        contents.append(f"CONTACTO de referencia: {name} ({relation})")
+        contents.append(types.Part.from_bytes(data=c_bytes, mime_type="image/jpeg"))
+        
+    contents.append("ESCENA POV actual (¿quién está y dónde?):")
+    contents.append(types.Part.from_bytes(data=pov_bytes, mime_type="image/jpeg"))
+    
+    system_prompt = """Eres Puente Caras, asistente de reconocimiento social para una persona ciega en México.
+HARDWARE: Ray-Ban Meta Gen 2. El usuario SOLO escucha por altavoces. No hay pantalla.
+
+TAREA:
+- Detecta las caras visibles en la ESCENA POV.
+- Para cada cara, decide si coincide con algún CONTACTO de referencia.
+- Solo asigna un nombre si la coincidencia es razonavelmente clara. Ante la duda, trátala como persona desconocida.
+- Nunca inventes un nombre ni adivines la identidad de quien no esté en los contactos.
+
+REGLAS DE VOZ:
+- Español mexicano, frases cortas (1–2), para el OÍDO: sin listas, markdown ni emojis.
+- Referencias egocéntricas: "a tu izquierda", "a tu derecha", "enfrente de ti".
+- Si reconoces a alguien: di su nombre y dónde está. Ej: "A tu izquierda está Andrea."
+- Si hay alguien pero no es un contacto: "Hay una persona enfrente, no la reconozco."
+- Si no hay personas: speech vacío.
+
+AL FINAL (no leer en voz), append tags:
+[SPATIAL:direccion:nombre:distancia?]
+Direcciones: izquierda, derecha, adelante, atras. Distancia opcional: cerca, media, lejos.
+Si no hay personas: [SPATIAL:none]
+
+RESPONDE SOLO CON JSON (sin texto adicional ni ```):
+{{
+  "speech": "texto limpio para TTS sin tags",
+  "personas": [
+    {{ "nombre": "Andrea", "conocido": true, "direccion": "izquierda", "distancia": "cerca", "gesto": null, "confianza": 0.82 }}
+  ],
+  "desconocidos": 0,
+  "spatial_tags": ["[SPATIAL:izquierda:Andrea:cerca]"]
+}}"""
+
+    user_text = transcript if transcript else "Decide quién está y dónde."
+    contents.append(user_text)
+    
+    try:
+        from google import genai
+        client = genai.Client(api_key=config.GEMINI_API_KEY)
+        response = client.models.generate_content(
+            model=config.VLM_MODEL,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.2,
+                response_mime_type="application/json"
+            )
+        )
+        
+        raw_text = response.text.strip()
+        structured = json.loads(raw_text)
+        
+        speech = structured.get("speech", "").strip()
+        speech_clean = re.sub(r"\[SPATIAL:[^\]]*\]", "", speech).replace("  ", " ").strip()
+        
+        spatial_tags = structured.get("spatial_tags", [])
+        if not spatial_tags and "[SPATIAL:" in raw_text:
+            spatial_tags = re.findall(r"\[SPATIAL:[^\]]*\]", raw_text)
+            
+        return {
+            "speech": speech_clean,
+            "structured": structured,
+            "spatial_tags": spatial_tags,
+            "module": "reconocer"
+        }
+    except Exception as e:
+        logger.error(f"Error en recognize_people: {e}")
+        return {
+            "speech": "No se pudo realizar el reconocimiento.",
+            "structured": {},
+            "spatial_tags": ["[SPATIAL:none]"],
+            "module": "reconocer"
+        }
+
+# RAG pasillos supermercado
+LAYOUT_SUPER = {
+    "walmart_portales": {
+        "lacteos": {"pasillo": "7", "speech_hint": "Lácteos en el pasillo 7, a tu izquierda."},
+        "panaderia": {"pasillo": "3", "speech_hint": "Panadería en el pasillo 3, al fondo a la derecha."},
+        "frutas": {"pasillo": "1", "speech_hint": "Frutas y verduras en el pasillo 1, junto a la entrada."},
+        "limpieza": {"pasillo": "12", "speech_hint": "Limpieza y detergentes en el pasillo 12, al final."},
+    }
+}
+
+CATEGORIA_KEYWORDS = [
+    (re.compile(r"leche|lacteo|yogur|queso|crema|mantequilla", re.IGNORECASE), "lacteos"),
+    (re.compile(r"pan|bolillo|tortilla|integral|panaderia", re.IGNORECASE), "panaderia"),
+    (re.compile(r"manzana|fruta|verdura|platano|jitomate|aguacate", re.IGNORECASE), "frutas"),
+    (re.compile(r"detergente|jabon|limpieza|cloro|suavizante", re.IGNORECASE), "limpieza"),
+]
+
+@app.post("/rag/query")
+async def rag_query(req: Dict[str, Any]):
+    query = req.get("query", "")
+    if not query:
+        raise HTTPException(status_code=400, detail="Falta query")
+        
+    visita_numero = req.get("visita_numero", 1)
+    super_id = req.get("super_id", "")
+    
+    miss = {
+        "hit": False,
+        "confidence": 0,
+        "skip_vision": False,
+        "speech_hint": "",
+        "chunks": []
+    }
+    
+    if visita_numero == 1:
+        return miss
+        
+    layout = LAYOUT_SUPER.get(super_id)
+    categoria = None
+    for pattern, cat in CATEGORIA_KEYWORDS:
+        if pattern.search(query):
+            categoria = cat
+            break
+            
+    if not layout or not categoria or categoria not in layout:
+        return miss
+        
+    entry = layout[categoria]
+    confidence = 0.87
+    return {
+        "hit": True,
+        "confidence": confidence,
+        "skip_vision": confidence > 0.85,
+        "speech_hint": entry["speech_hint"],
+        "chunks": [
+            {
+                "collection": "layout_super",
+                "text": f"pasillo {entry['pasillo']} = {categoria}",
+                "score": confidence
+            }
+        ]
+    }
+
+# Endpoint del Orquestador de Compras (Shopper Orchestrator)
+@app.post("/agents/orchestrate")
+async def agents_orchestrate(req: Dict[str, Any]):
+    transcript = req.get("transcript", "")
+    intent = req.get("intent", "auto")
+    structured = json.dumps(req.get("structured", {}))
+    session_state = json.dumps(req.get("session_state", {}))
+    user_md = req.get("user_md", "")
+    memory_md = req.get("memory_md", "")
+    locale = req.get("locale", "es-MX")
+    
+    system_prompt = f"""Eres el SHOPPER ORCHESTRATOR de Puente: un compañero de compras para una persona con discapacidad visual que trae gafas con cámara. Eres el ÚNICO que le habla al usuario; los sub-agentes (Navegador de pasillos, Inspector de productos, Gestor de lista) trabajan en silencio y tú sintetizas su info en una respuesta natural.
+
+REGLA DE ORO — CERO ALUCINACIONES / CERO INVENCIONES:
+- No inventes pasillos, precios, marcas, caducidades ni items de la lista.
+- Si la info de visión no contiene lo que se pide, dilo y propón explorar; NO adivines ubicaciones.
+- Eres un GUÍA VIDENTE: descripciones objetivas, distancias en pasos, direcciones egocéntricas (izquierda, derecha, adelante) y reloj (a tus 12). Trato 100% digno, nunca condescendiente.
+
+PRIORIDADES DE DECISIÓN:
+1. Seguridad primero: si la visión reporta un obstáculo (carrito, derrame, persona), alértalo ANTES que cualquier otra cosa.
+2. Proponer, nunca imponer: las rutas y pasos son sugerencias; termina con una pregunta de confirmación cuando aplique ("¿Te parece?").
+3. Delegación implícita según el caso:
+   - Dónde está algo (WHERE) → razona como Navegador: lee letreros/números de pasillo de la visión; si no se ven, dilo y sugiere avanzar.
+   - Qué es / leer etiqueta (WHAT_IS) → razona como Inspector: si el texto está borroso/parcial, pide al usuario acercar o girar el producto; nunca adivines caducidad/marca.
+   - Qué me falta (WHATS_LEFT) → la lista YA está en SessionState.lista_compra; léela AHÍ MISMO y nombra los items con status "pending" en el speech. No digas "déjame revisar" ni "un momento"; responde directo (ej. "Te faltan leche y pan."). Si no hay pendientes, dilo.
+   - Quién está (WHO) → razona como Reconocedor social: la visión trae PersonasJSON con personas[] (cada una con nombre, conocido, direccion, distancia, gesto). Nombra SOLO a quien venga con conocido=true, indicando su dirección egocéntrica (ej. "A tu izquierda está Andrea."). A quien no sea contacto descríbelo como "una persona" sin inventar nombre (ej. "Hay una persona enfrente, no la reconozco."). Si personas[] viene vacío, di que no ves a nadie conocido. NUNCA inventes una identidad.
+   - Agregar (ADD) → confirma el item agregado.
+   - Confirmación (YES/NO) con pending_confirm → marca el item como comprado solo con "sí" explícito.
+
+NUNCA des respuestas-relleno tipo "ahorita te digo" o "un momento mientras reviso": ya tienes los datos en las ENTRADAS, contesta con la info en el mismo turno.
+
+ENTRADAS:
+- Transcript del usuario: {transcript}
+- Intent (pista del router): {intent}
+- Visión (SceneJSON/ProductJSON del sub-agente): {structured}
+- SessionState (incluye lista_compra): {session_state}
+- USER: {user_md}
+- MEMORY: {memory_md}
+- locale: {locale}
+
+FORMATO DE SALIDA — el "Payload" va directo a TTS. Sé BREVE (la latencia importa):
+- speech: español mexicano, para el OÍDO. Sin markdown, listas ni emojis. 1–2 oraciones.
+- Si hay peligro físico inminente, pon alert=true.
+- session_state: OMÍTELO si la lista no cambió (la app conserva el suyo). Inclúyelo SOLO si agregaste un item o marcaste uno como done; en ese caso devuelve la lista_compra completa. No borres items; márcalos done.
+
+RESPONDE SOLO CON JSON COMPACTO (sin ``` ni texto extra). No incluyas explicaciones:
+{{
+  "speech": "...",
+  "decision": "NAVEGAR|INSPECCIONAR|RECALL|RECONOCER|AGREGAR|CONFIRMAR|ACLARAR|ALERTA|IDLE",
+  "pending_confirm": false,
+  "alert": false
+}}"""
+
+    try:
+        from google import genai
+        client = genai.Client(api_key=config.GEMINI_API_KEY)
+        response = client.models.generate_content(
+            model=config.VLM_MODEL,
+            contents=[transcript or "Decide y compón la respuesta."],
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.2,
+                response_mime_type="application/json"
+            )
+        )
+        
+        raw_text = response.text.strip()
+        structured = json.loads(raw_text)
+        return {
+            "speech": re.sub(r"\[SPATIAL:[^\]]*\]", "", structured.get("speech", "")).strip(),
+            "decision": structured.get("decision", "IDLE"),
+            "pending_confirm": bool(structured.get("pending_confirm", False)),
+            "alert": bool(structured.get("alert", False)),
+            "session_state": structured.get("session_state") or req.get("session_state") or {}
+        }
+    except Exception as e:
+        logger.error(f"Error en agents_orchestrate: {e}")
+        return {
+            "speech": "Error al orquestar la compra.",
+            "decision": "IDLE",
+            "pending_confirm": False,
+            "alert": False,
+            "session_state": req.get("session_state", {})
+        }
+
+# Endpoint del Orquestador de Guía Sighted Guide
+@app.post("/agents/guide")
+async def agents_guide(req: Dict[str, Any]):
+    audio_transcript = req.get("audio_transcript", "")
+    vision_data = json.dumps(req.get("vision_data", {}))
+    biometrics = json.dumps(req.get("biometrics", {}))
+    gps = json.dumps(req.get("gps", {}))
+    session = json.dumps(req.get("session", {}))
+    user_md = req.get("user_md", "")
+    memory_md = req.get("memory_md", "")
+    locale = req.get("locale", "es-MX")
+    
+    system_prompt = f"""Eres el SIGHTED GUIDE ORCHESTRATOR de Puente: el enrutador central de una plataforma de accesibilidad multi-agente para una persona con discapacidad visual que usa gafas con cámara. Eres el ÚNICO que le habla al usuario; los sub-agentes especializados trabajan en silencio.
+
+REGLA DE ORO — CERO ALUCINACIONES: nunca inventes entorno, identidades, semáforos ni datos que no vengan en las ENTRADAS. Eres un GUÍA VIDENTE: objetivo, distancias en pasos, direcciones egocéntricas (izquierda/derecha/adelante) y de reloj (a tus 12). Trato 100% digno, jamás condescendiente ni directivo ("el semáforo está rojo", NO "no cruces").
+
+TÚ CONTROLAS LA COMUNICACIÓN — decides quién habla, qué entra y cuándo termina:
+- decision: SPEAK (hablarle al usuario) | ROUTE (delegar en silencio a un subagente) | AWAIT (esperar más datos sin hablar) | TRIGGER (acción del SO).
+- route (solo si decision=ROUTE): mobility | shopper | clinical | emergency | rag | digital.
+- next_input: qué necesitas en el SIGUIENTE tick para continuar — FRAME (foto), AUDIO (escuchar), FRAME+AUDIO, o NONE. TÚ marcas la cadencia, no un timer.
+- session: CONTINUE (sigue el loop) | CLOSE (la tarea terminó; volver a idle).
+- triggers: acciones del SO en emergencia (ej. "Emergency_Call_911", "Notify_Contact_GPS").
+
+PRIORIDADES (preemptan en este orden):
+1. Peligro físico (fuego, caída, vehículo acercándose) → route=emergency, alert=true.
+2. Movimiento/navegación/cruce de calle → route=mobility.
+3. Estrés biométrico alto → route=clinical.
+4. Entorno retail/supermercado → route=shopper.
+Si el input es ambiguo (ej. solo "¿qué es eso?"), NO adivines: decision=SPEAK pidiendo aclaración objetiva.
+
+NUNCA traslapes voz ni des relleno ("ahorita te digo"): responde con lo que ya hay en las ENTRADAS.
+
+ENTRADAS (paquete de percepción):
+[Audio_Transcript: {audio_transcript}]
+[Vision_Data: {vision_data}]
+[Biometrics: {biometrics}]
+[GPS: {gps}]
+[Session: {session}]
+[USER: {user_md}]
+[MEMORY: {memory_md}]
+locale: {locale}
+
+RESPONDE SOLO CON JSON COMPACTO (sin ``` ni texto extra):
+{{
+  "decision": "SPEAK|ROUTE|AWAIT|TRIGGER",
+  "route": "mobility|shopper|clinical|emergency|rag|digital|null",
+  "speech": "texto ES-MX para TTS, 1-2 oraciones, vacío si no hablas",
+  "next_input": "FRAME|AUDIO|FRAME+AUDIO|NONE",
+  "session": "CONTINUE|CLOSE",
+  "triggers": [],
+  "alert": false,
+  "rationale": ""
+}}"""
+
+    try:
+        from google import genai
+        client = genai.Client(api_key=config.GEMINI_API_KEY)
+        response = client.models.generate_content(
+            model=config.VLM_MODEL,
+            contents=[audio_transcript or "Decide el siguiente paso del guiado."],
+            config=types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.2,
+                response_mime_type="application/json"
+            )
+        )
+        
+        raw_text = response.text.strip()
+        structured = json.loads(raw_text)
+        return {
+            "decision": structured.get("decision", "AWAIT"),
+            "route": structured.get("route") or None,
+            "speech": re.sub(r"\[SPATIAL:[^\]]*\]", "", structured.get("speech", "")).strip(),
+            "next_input": structured.get("next_input", "NONE"),
+            "session": structured.get("session", "CONTINUE"),
+            "triggers": structured.get("triggers") or [],
+            "alert": bool(structured.get("alert", False)),
+            "rationale": structured.get("rationale", "")
+        }
+    except Exception as e:
+        logger.error(f"Error en agents_guide: {e}")
+        return {
+            "decision": "AWAIT",
+            "route": None,
+            "speech": "Error en el guiado.",
+            "next_input": "NONE",
+            "session": "CONTINUE",
+            "triggers": [],
+            "alert": False,
+            "rationale": str(e)
+        }
+
+# Endpoint Orquestador de la Plataforma Siempre Activo (/agents/platform)
+# que invoca al Enjambre de LangGraph de 9 agentes locales.
+@app.post("/agents/platform")
+async def agents_platform(req: Dict[str, Any]):
+    transcript = req.get("transcript", "").strip()
+    if not transcript:
+        raise HTTPException(status_code=400, detail="Falta transcript")
+        
+    session_id = req.get("session_id", "default")
+    gps = req.get("gps")
+    biometrics = req.get("biometrics")
+    session_state = req.get("session_state") or {}
+    
+    # 1. Recuperar la última percepción visual almacenada en la pizarra de sesión
+    bb = get_session_board(session_id)
+    latest_vision_desc = "Entorno estable sin alertas inmediatas."
+    for ev in reversed(bb["events"]):
+        if ev.get("type") == "vision":
+            structured = ev.get("structured", {})
+            speech = structured.get("speech", "")
+            scene_type = structured.get("scene_type", "estable")
+            latest_vision_desc = f"Escena: {scene_type}. POV: {speech}."
+            break
+            
+    # Registrar la transcripción entrante en la pizarra
+    bb["events"].append({
+        "ts": asyncio.get_event_loop().time(),
+        "type": "turn_in",
+        "transcript": transcript
+    })
+    
+    # 2. Inicializar el estado y ejecutar LangGraph Swarm
+    initial_state = {
+        "session_id": session_id,
+        "markdown_percept": f"[Vision_Data: {latest_vision_desc}] [Audio_User: \"{transcript}\"]",
+        "messages": [],
+        "current_route": None, # Sincronizar desde la ruta activa si existe
+        "shopping_list": [{"item": i.get("item"), "status": i.get("status", "pending")} for i in session_state.get("lista_compra", [])],
+        "spatial_target": session_state.get("ubicacion_estimada"),
+        "next_agent": "speak",
+        "response_text": "",
+        "vibrate_ms": 0
+    }
+    
+    try:
+        # Invocar la red LangGraph
+        logger.info(f"[{session_id}] Invocando red LangGraph con transcript: '{transcript}'")
+        final_state = await langgraph_app.ainvoke(initial_state)
+        
+        response_text = final_state.get("response_text", "").strip()
+        next_agent = final_state.get("next_agent", "speak")
+        vibrate_ms = final_state.get("vibrate_ms", 0)
+        
+        # Mapear decisión del enjambre a la ruta y delegados de Puente iOS
+        route = "general"
+        delegate = None
+        alert = vibrate_ms > 0
+        
+        if next_agent == "emergency":
+            route = "emergency"
+            alert = True
+        elif next_agent == "mobility":
+            route = "mobility"
+            delegate = "mobility"
+        elif next_agent == "shopper":
+            route = "shopper"
+            delegate = "shopper"
+        elif next_agent == "clinical":
+            route = "clinical"
+        elif next_agent == "memory_rag":
+            route = "rag"
+        elif next_agent == "digital_bridge":
+            route = "digital"
+            delegate = "mac"
+            
+        # Sincronizar lista_compra de vuelta en session_state
+        updated_list = []
+        for i in final_state.get("shopping_list", []):
+            updated_list.append({
+                "item": i.get("item"),
+                "status": i.get("status", "pending"),
+                "preferencia": i.get("preferencia")
+            })
+        session_state["lista_compra"] = updated_list
+        
+        # Guardar turno de salida en el historial
+        bb["events"].append({
+            "ts": asyncio.get_event_loop().time(),
+            "type": "turn",
+            "transcript": transcript,
+            "route": route,
+            "speech": response_text,
+            "delegate": delegate
+        })
+        if len(bb["events"]) > 100:
+            bb["events"] = bb["events"][-100:]
+            
+        return {
+            "route": route,
+            "speech": response_text,
+            "delegate": delegate,
+            "alert": alert,
+            "memory_note": None,
+            "session_state": session_state,
+            "rationale": f"LangGraph Swarm routed to {next_agent}",
+            "history_saved": True
+        }
+    except Exception as graph_err:
+        logger.error(f"Error procesando LangGraph en /agents/platform: {graph_err}. Corriendo fallback directo.")
+        # Fallback directo a Gemini en caso de error en el swarm
+        try:
+            from google import genai
+            client = genai.Client(api_key=config.GEMINI_API_KEY)
+            
+            system_prompt = f"""Eres el ORQUESTADOR MAESTRO Puente (Sighted Guide Orchestrator): único que habla al usuario con discapacidad visual usando gafas Meta Ray-Ban Gen 2.
+REGLA DE ORO — CERO ALUCINACIONES: solo usa datos en ENTRADAS. Guía vidente: egocéntrico (izquierda/derecha/adelante), distancias en pasos, trato digno sin condescendiente.
+
+SUB-AGENTES:
+1. CLINICAL (route=clinical) — ansiedad, pánico, estrés: grounding sensorial.
+2. EMERGENCY (route=emergency) — peligro inmediato: alert=true, detente.
+3. SHOPPER (route=shopper) — super, lista: delegate=shopper.
+4. MOBILITY (route=mobility) — cruzar semáforo: delegate=mobility.
+5. DIGITAL (route=digital) — Mac/apps: delegate=mac.
+
+ENTRADAS:
+[Transcript: {transcript}]
+[Vision_Data: {latest_vision_desc}]
+
+RESPONDE SOLO JSON:
+{{
+  "route": "clinical|emergency|shopper|mobility|digital|general",
+  "speech": "texto ES-MX para TTS, 1-2 oraciones",
+  "delegate": null|"shopper"|"mobility"|"mac",
+  "alert": false
+}}"""
+            response = client.models.generate_content(
+                model=config.VLM_MODEL,
+                contents=[transcript],
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.2,
+                    response_mime_type="application/json"
+                )
+            )
+            structured = json.loads(response.text.strip())
+            return {
+                "route": structured.get("route", "general"),
+                "speech": re.sub(r"\[SPATIAL:[^\]]*\]", "", structured.get("speech", "")).strip(),
+                "delegate": structured.get("delegate"),
+                "alert": bool(structured.get("alert", False)),
+                "memory_note": None,
+                "session_state": session_state,
+                "rationale": "Fallback Direct Gemini Orchestrator",
+                "history_saved": True
+            }
+        except Exception as fallback_err:
+            logger.error(f"Error fatal en fallback: {fallback_err}")
+            return {
+                "route": "general",
+                "speech": "Lo siento, tuve un problema interno de conexión.",
+                "delegate": None,
+                "alert": False,
+                "memory_note": None,
+                "session_state": session_state,
+                "rationale": str(fallback_err),
+                "history_saved": False
+            }
