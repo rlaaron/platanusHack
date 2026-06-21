@@ -82,7 +82,8 @@ final class PlatformFlow {
         // Saludo local sin Claude (GPS cache si ya está listo).
         bootGreetingTask?.cancel()
         let greetingTask = Task { [weak self] in
-            await self?.playBootGreetingIfNeeded()
+            guard let self = self else { return }
+            await self.playBootGreetingIfNeeded()
         }
         bootGreetingTask = greetingTask
         _ = await greetingTask.result
