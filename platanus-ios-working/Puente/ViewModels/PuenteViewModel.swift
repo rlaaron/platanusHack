@@ -344,11 +344,9 @@ final class PuenteViewModel: ObservableObject {
             workerReachable = false
             log("[init:network] \(error.localizedDescription)")
             mergeDeviceSession(bridge?.currentSnapshot())
-            if glassesReady {
-                said = Array((said + [
-                    "Worker no alcanzable. El stream de gafas funciona; voz/visión cuando Safari abra \(workerURL)/health"
-                ]).suffix(4))
-            }
+            said = Array((said + [
+                "⚠️ Servidor no alcanzable: \(workerURL). Revisa la IP de la Mac y que esté corriendo el backend."
+            ]).suffix(12))
         }
     }
 
