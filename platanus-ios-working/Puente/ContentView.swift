@@ -15,13 +15,6 @@ struct ContentView: View {
             if !vm.glassesReady {
                 waitingCard
             }
-            if vm.live && vm.glassesReady {
-                StreamView(stream: vm.streamSession) {
-                    await vm.ensureCameraStreamStarted()
-                }
-                .padding(.top, 12)
-                .frame(maxHeight: .infinity)
-            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if vm.listening {
@@ -39,9 +32,6 @@ struct ContentView: View {
                 }
                 .padding(.top, 24)
             }
-            // Con la cámara en grande, el transcript ocupa una franja fija abajo;
-            // sin streaming activo, vuelve a llenar la pantalla.
-            .frame(maxHeight: vm.live && vm.glassesReady ? 170 : .infinity)
             #if DEBUG
             debugLog
             #endif
@@ -116,6 +106,16 @@ struct ContentView: View {
             Text(vm.connectionPhase.hint)
                 .font(.body)
                 .foregroundStyle(.secondary)
+            
+            Button {
+                vm.startConnection()
+            } label: {
+                Label("Iniciar Conexión", systemImage: "eyeglasses")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            
             if vm.connectionPhase.needsMetaAI {
                 Button {
                     vm.openMetaAI()
@@ -123,7 +123,7 @@ struct ContentView: View {
                     Label("Abrir Meta AI", systemImage: "app.badge")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
             }
             Button {
                 Task { await vm.requestRegistration() }

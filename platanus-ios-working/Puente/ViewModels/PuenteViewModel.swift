@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 final class PuenteViewModel: ObservableObject {
-    @Published var status = "Iniciando…"
+    @Published var status = "Desconectado"
     @Published var live = false
     @Published var glassesReady = false
     @Published var connectionPhase: DatConnectionPhase = .starting
@@ -202,11 +202,17 @@ final class PuenteViewModel: ObservableObject {
 
         live = true
         connectionPhase = .starting
-        status = connectionPhase.bannerText
+        status = "Desconectado"
         mergeDeviceSession(bridge.currentSnapshot())
         let count = ContactStore.loadContacts().count
         log("[init] Puente Caras: \(count) contacto(s) cargados")
         setupFlows(worker: worker, command: command, bridge: bridge)
+    }
+
+    func startConnection() {
+        connectionPhase = .starting
+        status = "Conectando…"
+        said = ["Iniciando conexión con las gafas..."]
         scheduleGlassesConnection(immediate: true)
     }
 

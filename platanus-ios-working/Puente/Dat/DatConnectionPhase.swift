@@ -13,7 +13,7 @@ enum DatConnectionPhase: Equatable {
 
     var bannerText: String {
         switch self {
-        case .starting: return "● INICIANDO Meta DAT…"
+        case .starting: return "● DESCONECTADO"
         case .waitingRegistration: return "● ESPERANDO registro en Meta AI…"
         case .waitingDevice: return "● ESPERANDO gafas en Meta AI…"
         case .waitingBluetooth: return "● ESPERANDO Bluetooth (Connected)…"
@@ -27,7 +27,7 @@ enum DatConnectionPhase: Equatable {
     var hint: String {
         switch self {
         case .starting:
-            return "Puente se está preparando."
+            return "Listo para conectar. Toca 'Iniciar Conexión' para comenzar."
         case .waitingRegistration:
             return "Toca Conectar en Meta AI y vuelve a Puente."
         case .waitingDevice:

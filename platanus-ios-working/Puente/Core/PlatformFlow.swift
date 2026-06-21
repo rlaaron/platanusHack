@@ -16,6 +16,11 @@ final class PlatformFlow {
     var onShopperDelegate: ((String) async throws -> Void)?
     var onRecognizeDelegate: ((String) async throws -> Void)?
     var onSessionStateSync: (([String: AnyDecodable]) -> Void)?
+    var onMemoryUpdate: ((String) -> Void)?
+
+    deinit {
+        ambientTask?.cancel()
+    }
 
     private var liveMicActive = false
     private var speaking = false
@@ -95,6 +100,7 @@ final class PlatformFlow {
                 continue
             }
             onSpeech?("[listening]0")
+            guard liveMicActive else { break }
             guard !transcript.isEmpty else {
                 setState(.connectedIdle)
                 continue
@@ -127,7 +133,8 @@ final class PlatformFlow {
             return true
         }
         if isDesktopCommand(transcript) {
-            let macSpeech = try await command.runCommand(text: transcript)
+            let cmd = commandAfterWake(transcript) ?? transcript
+            let macSpeech = try await command.runCommand(text: cmd)
             if !macSpeech.isEmpty { await speak(macSpeech) }
             return true
         }
@@ -166,7 +173,22 @@ final class PlatformFlow {
         onSpeech?("[asistente] Capturando primer frame para la bienvenida...")
         
         do {
-            let frame = try await glasses.captureFrameJpegBase64(maxHeight: 448)
+            async let frameTask = glasses.captureFrameJpegBase64(maxHeight: 448)
+            async let locationTask: String? = {
+                if let cached = LocationCache.cached() {
+                    return cached
+                } else if let gps = glasses.gps() {
+                    if let lugar = await LocationHelper.whereAmI(lat: gps.lat, lng: gps.lng) {
+                        LocationCache.store(lugar)
+                        return lugar
+                    }
+                }
+                return nil
+            }()
+            
+            let frame = try await frameTask
+            let cachedLoc = await locationTask
+            
             onSpeech?("[asistente] Analizando entorno para saludo inicial...")
             
             let fusion = try await worker.fusionDescribe(FusionRequest(
@@ -175,34 +197,35 @@ final class PlatformFlow {
                 transcript: "Saludo inicial bienvenida terapeutica",
                 continuous: false,
                 locale: "es-MX",
+                ragContext: cachedLoc != nil ? "Ubicación del usuario: \(cachedLoc!)" : nil,
                 sessionId: state.sessionId,
                 superId: state.superId
             ))
             
             let speech = fusion.speech.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard liveMicActive else { return }
+            
+            let locationText = cachedLoc ?? "una ubicación no identificada"
+            var greeting = "Buenos días, soy tu asistente virtual. El día de hoy nos encontramos en \(locationText)."
             if !speech.isEmpty {
-                await speak(speech)
-            } else {
-                if let cached = LocationCache.cached() {
-                    await speak("Estás en \(cached). Asistente listo.")
-                } else {
-                    await speak("Asistente listo. ¿Qué te gustaría hacer hoy?")
-                }
+                greeting += " \(speech)"
             }
+            greeting += " ¿Qué puedo hacer por ti el día de hoy?"
+            
+            await speak(greeting)
         } catch {
             onSpeech?("[asistente:error] Bienvenida falló: \(error.localizedDescription)")
-            if let cached = LocationCache.cached() {
-                await speak("Estás en \(cached). Asistente listo.")
-            } else {
-                await speak("Asistente listo. ¿Qué te gustaría hacer hoy?")
-            }
+            guard liveMicActive else { return }
+            let locationText = LocationCache.cached() ?? "una ubicación no identificada"
+            let greeting = "Buenos días, soy tu asistente virtual. El día de hoy nos encontramos en \(locationText). ¿Qué puedo hacer por ti el día de hoy?"
+            await speak(greeting)
         }
         setState(.connectedIdle)
     }
 
     private func processTurn(_ transcript: String) async throws {
         var visionMap = lastVisionStructured.mapValues { AnyEncodable($0) }
-        if visionMap.isEmpty, needsVisionHint(transcript) {
+        if needsVisionHint(transcript) {
             if let frame = try? await glasses.captureFrameJpegBase64(maxHeight: 448) {
                 if let fusion = try? await worker.fusionDescribe(FusionRequest(
                     imageBase64: frame,
@@ -241,6 +264,7 @@ final class PlatformFlow {
 
         if let note = res.memoryNote, !note.isEmpty {
             memoryMd += "\n- \(note)"
+            onMemoryUpdate?(memoryMd)
         }
         if !res.sessionState.isEmpty {
             applyAgentState(&state, updated: res.sessionState, pending: false)
@@ -257,7 +281,7 @@ final class PlatformFlow {
                 return
             case "mac":
                 if !res.speech.isEmpty { await speak(res.speech) }
-                let cmd = isDesktopCommand(transcript) ? transcript : transcript
+                let cmd = commandAfterWake(transcript) ?? transcript
                 let macSpeech = try await command.runCommand(text: cmd)
                 if !macSpeech.isEmpty { await speak(macSpeech) }
                 return
@@ -287,7 +311,8 @@ final class PlatformFlow {
                     try? await Task.sleep(nanoseconds: Self.ambientIntervalNs)
                 }
                 first = false
-                guard let self, self.liveMicActive, !self.speaking else { continue }
+                guard let self else { return }
+                guard self.liveMicActive, !self.speaking else { continue }
                 guard let frame = try? await self.glasses.captureFrameJpegBase64(maxHeight: 448) else { continue }
                 guard let fusion = try? await self.worker.fusionDescribe(FusionRequest(
                     imageBase64: frame,

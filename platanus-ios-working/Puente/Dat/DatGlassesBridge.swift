@@ -392,9 +392,15 @@ final class DatGlassesBridge: GlassesBridge {
         speechSynthesizer.speak(utterance)
         onLog("[tts:local] hablando: \"\(text)\"")
         
+        // Wait up to 500ms for isSpeaking to register as true
+        let startWait = Date()
+        while !speechSynthesizer.isSpeaking, Date().timeIntervalSince(startWait) < 0.5 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        
         let started = Date()
         while speechSynthesizer.isSpeaking, Date().timeIntervalSince(started) < 90 {
-            try await Task.sleep(nanoseconds: 100_000_000)
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
         
         try? await Task.sleep(nanoseconds: 250_000_000)
