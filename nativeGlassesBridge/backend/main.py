@@ -58,13 +58,17 @@ def call_llm(system_instruction: str, prompt: str) -> str:
     if not config.GEMINI_API_KEY:
         raise ValueError("Error: GEMINI_API_KEY no configurado en el archivo .env.")
         
+    # Regla de oro para forzar que todo texto dirigido al usuario esté en español mexicano (es-MX)
+    spanish_rule = "\n\nREGLA DE ORO DE IDIOMA: Todo texto destinado a ser hablado al usuario (el campo 'Payload') DEBE estar estrictamente en español de México (es-MX). Jamás uses inglés para la salida final."
+    full_instruction = system_instruction + spanish_rule
+    
     from google import genai
     client = genai.Client(api_key=config.GEMINI_API_KEY)
     response = client.models.generate_content(
         model=config.VLM_MODEL,
         contents=[prompt],
         config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
+            system_instruction=full_instruction,
             temperature=0.2
         )
     )

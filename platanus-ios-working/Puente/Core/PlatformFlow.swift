@@ -138,6 +138,24 @@ final class PlatformFlow {
             setState(.processing)
             do {
                 if try await handleFastPath(command) { continue }
+                
+                // Lanzar un "filler" verbal inmediato en segundo plano para enmascarar latencia
+                let fillers = [
+                    "Entendido...",
+                    "Dame un segundo...",
+                    "Déjame ver...",
+                    "De acuerdo...",
+                    "Un segundo..."
+                ]
+                let filler = fillers.randomElement()!
+                let fillerTask = Task {
+                    try? await self.speak(filler)
+                }
+                
+                defer {
+                    fillerTask.cancel()
+                }
+                
                 try await processTurn(command)
             } catch {
                 if error is CancellationError { break }
