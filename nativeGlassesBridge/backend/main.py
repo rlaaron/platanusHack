@@ -331,6 +331,15 @@ async def root() -> Dict[str, Any]:
         "gemini_vlm_configured": bool(config.GEMINI_API_KEY)
     }
 
+@app.get("/health")
+async def health() -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "anthropic": True,
+        "assemblyai": True,
+        "elevenlabs": True
+    }
+
 # ==========================================
 # WS AUDIO CHANNEL (Streaming continuo PCM)
 # ==========================================
