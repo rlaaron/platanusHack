@@ -12,7 +12,11 @@ import config
 logger = logging.getLogger(__name__)
 
 # Intentar integrar el pipeline de visión local de eyesstreelighttalk
-sys.path.append("/Users/aaron/dev/platanusHack/eyesstreelighttalk")
+backend_dir = Path(__file__).resolve().parent
+repo_root = backend_dir.parent.parent
+eyes_dir = repo_root / "eyesstreelighttalk"
+
+sys.path.append(str(eyes_dir))
 local_pipeline = None
 
 try:
@@ -24,7 +28,7 @@ try:
     # Usar el modelo tiny por defecto para acelerar el procesamiento en hilos locales
     cfg.detector.model = "tiny"
     # Resolver rutas absolutas relativas al directorio original del pipeline
-    original_models_dir = Path("/Users/aaron/dev/platanusHack/eyesstreelighttalk/models")
+    original_models_dir = eyes_dir / "models"
     cfg.detector.names_path = original_models_dir / "coco.names"
     
     # El detector buscará los archivos cfg y weights en esta ruta
@@ -37,7 +41,7 @@ try:
             f"Archivos de modelo YOLO no encontrados en {original_models_dir}.\n"
             "El pipeline de visión local estará inactivo (VLM-only).\n"
             "Descarga los pesos ejecutando:\n"
-            "  cd /Users/aaron/dev/platanusHack/eyesstreelighttalk && bash scripts/download_models.sh"
+            f"  cd {eyes_dir} && bash scripts/download_models.sh"
         )
 except Exception as e:
     logger.warning(f"No se pudo cargar el pipeline de visión local de eyesstreelighttalk: {e}. Continuando en modo VLM puro.")
