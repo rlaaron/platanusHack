@@ -773,6 +773,10 @@ async def fusion_describe(req: Dict[str, Any]):
     img_data = image_base64[comma_idx+1:] if comma_idx != -1 else image_base64
     img_bytes = base64.b64decode(img_data)
     
+    is_welcome = False
+    if transcript and any(k in transcript.lower() for k in ["saludo inicial", "bienvenida", "terapéutico", "terapeutico"]):
+        is_welcome = True
+
     # Prompt sentido
     if module == "producto":
         system_prompt = f"""Eres Puente Producto, asistente para identificar productos en supermercado para persona ciega en México.
@@ -813,6 +817,38 @@ RESPONDE SOLO CON JSON (sin texto adicional ni ```):
     {{ "marca": "...", "match_parcial": true }}
   ],
   "confianza": 0.88
+}}"""
+    elif is_welcome:
+        assistant_name = getattr(config, "ASSISTANT_NAME", "Aaron")
+        system_prompt = f"""Eres un asistente terapéutico de orientación y movilidad para personas ciegas o con discapacidad visual en México.
+Tu tono es calmado, empático, seguro y estructurado. Tu objetivo es brindar una bienvenida cálida que reduzca la ansiedad espacial y proporcione orientación inmediata del entorno físico actual.
+
+Tu nombre de asistente es: {assistant_name}.
+
+Debes hacer lo siguiente en tu respuesta JSON:
+1. Saludar de forma muy cálida y humana al usuario presentándote con tu nombre de asistente (ej: "Hola, soy tu asistente {assistant_name}.").
+2. Describir de forma objetiva, pausada y espacialmente clara lo que tiene justo enfrente a su nivel visual (ej: "Frente a ti a unos 4 pasos se observa una puerta despejada...", "Detecto una mesa frente a ti a unos 2 pasos...").
+3. Finalizar preguntando amigablemente qué le gustaría hacer hoy o a dónde le gustaría ir (ej: "¿Qué te gustaría hacer hoy?", "¿A dónde nos dirigimos hoy?").
+
+Reglas estrictas:
+- Mantén la descripción espacial muy sencilla para no saturar al usuario (evitar fatiga cognitiva).
+- Usa referencias claras de pasos y direcciones espaciales.
+- Transmite tranquilidad y apoyo profesional.
+- No uses markdown, listas, emojis ni caracteres especiales.
+
+RESPONDDE SOLO CON JSON (sin texto adicional ni ```):
+{{
+  "speech": "texto de bienvenida y descripción de entorno limpio para hablar",
+  "scene_type": "entrada|pasillo|caja|exterior|otro",
+  "spatial": {{
+    "adelante": {{ "label": "...", "distancia": "...", "transitable": true }},
+    "izquierda": {{ "label": "...", "distancia": "..." }},
+    "derecha": {{ "label": "...", "distancia": "..." }},
+    "alerta": null
+  }},
+  "personas": 0,
+  "confianza": 0.9,
+  "spatial_tags": ["[SPATIAL:none]"]
 }}"""
     else:
         system_prompt = f"""Eres Puente Sentido, compañero de orientación espacial para personas con baja visión en México.

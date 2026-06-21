@@ -161,9 +161,43 @@ final class PlatformFlow {
     private func playBootGreetingIfNeeded() async {
         guard !bootGreetingDone else { return }
         bootGreetingDone = true
-        // Solo si el GPS ya está cacheado — no bloquea el mic ni espera geocode.
-        guard let cached = LocationCache.cached() else { return }
-        await speak("Estás en \(cached). Puente listo.")
+        
+        setState(.processing)
+        onSpeech?("[asistente] Capturando primer frame para la bienvenida...")
+        
+        do {
+            let frame = try await glasses.captureFrameJpegBase64(maxHeight: 448)
+            onSpeech?("[asistente] Analizando entorno para saludo inicial...")
+            
+            let fusion = try await worker.fusionDescribe(FusionRequest(
+                imageBase64: frame,
+                module: "sentido",
+                transcript: "Saludo inicial bienvenida terapeutica",
+                continuous: false,
+                locale: "es-MX",
+                sessionId: state.sessionId,
+                superId: state.superId
+            ))
+            
+            let speech = fusion.speech.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !speech.isEmpty {
+                await speak(speech)
+            } else {
+                if let cached = LocationCache.cached() {
+                    await speak("Estás en \(cached). Asistente listo.")
+                } else {
+                    await speak("Asistente listo. ¿Qué te gustaría hacer hoy?")
+                }
+            }
+        } catch {
+            onSpeech?("[asistente:error] Bienvenida falló: \(error.localizedDescription)")
+            if let cached = LocationCache.cached() {
+                await speak("Estás en \(cached). Asistente listo.")
+            } else {
+                await speak("Asistente listo. ¿Qué te gustaría hacer hoy?")
+            }
+        }
+        setState(.connectedIdle)
     }
 
     private func processTurn(_ transcript: String) async throws {
