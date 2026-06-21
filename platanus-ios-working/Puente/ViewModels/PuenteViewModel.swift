@@ -213,6 +213,11 @@ final class PuenteViewModel: ObservableObject {
         connectionPhase = .starting
         status = "Conectando…"
         said = ["Iniciando conexión con las gafas..."]
+        if let worker = self.worker {
+            Task {
+                await checkWorkerHealth(worker)
+            }
+        }
         scheduleGlassesConnection(immediate: true)
     }
 
@@ -402,6 +407,16 @@ final class PuenteViewModel: ObservableObject {
     }
 
     private func startFlowsIfReady() async {
+        if !workerReachable, let worker = self.worker {
+            log("[init] Reintentando comprobación del worker...")
+            do {
+                _ = try await worker.healthCheck()
+                workerReachable = true
+                log("[init] Worker recuperado y alcanzable")
+            } catch {
+                log("[init:error] El worker sigue sin responder: \(error.localizedDescription)")
+            }
+        }
         guard glassesReady, workerReachable, !flowsStarted else { return }
         flowsStarted = true
         log("[init] gafas + worker listos — arrancando módulo \(activeModule.rawValue)")
